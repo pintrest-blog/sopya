@@ -307,9 +307,10 @@ pub(crate) fn relocate(host: &crate::host::Host, old: &ID3D12Resource) -> Option
 /// moved together ([`sparse`], `crate::mips` `compact`): `heaps` bytes of
 /// heaps, `taken` of them in pieces. Past [`COMPACT_SLACK_BLOCKS`] heaps'
 /// worth and a quarter of the heaps, the free space is stranded in heaps
-/// that hold a few textures each. With the card past its target
-/// (`card_over`), the quarter is not waited for: the streaming pressure
-/// thins textures then.
+/// that hold a few textures each. On compact pools ([`BLOCK_COMPACT`] and
+/// smaller, under 10 GiB cards) a sixth is enough. With the card past its
+/// target (`card_over`), the free share is not waited for: the streaming
+/// pressure thins textures then.
 /// (LarpCity PR #5691: heap compaction.)
 pub(crate) fn compaction_wanted(heaps: u64, taken: u64, block: u64, card_over: bool) -> bool {
     let free = heaps.saturating_sub(taken);
@@ -408,8 +409,9 @@ mod tests {
     #[test]
     fn past_the_cards_target_the_slack_alone_decides() {
         const B: u64 = 32 << 20;
-        // 31 heaps with 182 MB free: under a quarter, taken only when the card is over.
-        let (heaps, taken) = (31 * B, 31 * B - (182 << 20));
+        // 31 heaps with 140 MB free: under the compact pool's sixth, taken only
+        // when the card is over.
+        let (heaps, taken) = (31 * B, 31 * B - (140 << 20));
         assert!(!super::compaction_wanted(heaps, taken, B, false));
         assert!(super::compaction_wanted(heaps, taken, B, true));
         // The allocator's own slack is never moved for.

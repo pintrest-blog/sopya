@@ -36,7 +36,15 @@ jobs:
         run: npm install --global pnpm@11.21.0
 
       - name: Run unit tests on modified GPU crate
-        run: cargo test --locked --lib -p larp-gpu
+        env:
+          # Upstream's DLSS NR tests refuse paths with reparse points, and the
+          # runner profile's %TEMP% is redirected. A fresh directory on C: is a
+          # plain local path.
+          TMP: C:\ci-temp
+          TEMP: C:\ci-temp
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:TMP | Out-Null
+          cargo test --locked --lib -p larp-gpu
 
       - name: Build portable Windows x64 release (target-cpu=raptorlake, fat LTO)
         run: .\scripts\build-release.ps1 -SkipInstaller
