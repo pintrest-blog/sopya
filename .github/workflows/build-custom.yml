@@ -46,13 +46,50 @@ jobs:
       - name: Build portable Windows x64 release (target-cpu=raptorlake, fat LTO)
         run: .\scripts\build-release.ps1 -SkipInstaller
 
+      # The packaging step compiles shader-replace with the runner's public DXC,
+      # which emits different DXIL bytes than upstream's release compiler
+      # (1.8.2502.11, not publicly downloadable). Ship the official pinned pack
+      # instead: byte-identical to the v0.7.7 release, so the shared shader cache
+      # and PSO blobs stay valid and nothing is recompiled on the user's machine.
+      - name: Replace compiled shaders with the official pinned v0.7.7 pack
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $official = Join-Path $PWD 'official-v077.zip'
+          $url = 'https://github.com/skuza-oss/vodka/releases/download/v0.7.7/vodka-win64.zip'
+          Invoke-WebRequest -Uri $url -OutFile $official -UseBasicParsing
+          $sums = Invoke-WebRequest -Uri 'https://github.com/skuza-oss/vodka/releases/download/v0.7.7/SHA256SUMS.txt' -UseBasicParsing |
+            Select-Object -ExpandProperty Content
+          $want = ($sums -split "`n" | Where-Object { $_ -match 'vodka-win64\.zip' } | Select-Object -First 1).Split(' ')[0]
+          $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $official).Hash.ToLowerInvariant()
+          if ($want -ne $got) { throw "official shader pack archive hash $got does not match the published $want" }
+
+          $extract = Join-Path $PWD 'official-shaders'
+          Expand-Archive -LiteralPath $official -DestinationPath $extract -Force
+          $shipped = Join-Path $extract 'shader-replace'
+          if (-not (Test-Path -LiteralPath $shipped -PathType Container)) { throw 'official archive has no shader-replace folder' }
+
+          $dest = Join-Path $PWD 'dist\vodka-win64\shader-replace'
+          Remove-Item -LiteralPath $dest -Recurse -Force
+          Copy-Item -LiteralPath $shipped -Destination $dest -Recurse
+          Remove-Item -LiteralPath $official, $extract -Recurse -Force
+
+          # Re-zip the payload so the release ships the pinned pack, then refresh the sums.
+          $zip = Join-Path $PWD 'dist\vodka-win64.zip'
+          Remove-Item -LiteralPath $zip -Force
+          Compress-Archive -Path (Join-Path $PWD 'dist\vodka-win64\*') -DestinationPath $zip -CompressionLevel Optimal
+          $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          $keep = Get-Content -LiteralPath 'dist\SHA256SUMS.txt' | Where-Object { $_ -notmatch 'vodka-win64\.zip' }
+          Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Value (@("$zipHash  vodka-win64.zip") + $keep) -Encoding ascii
+          Write-Host "shipped pinned shader pack: $((Get-ChildItem -LiteralPath $dest -Recurse -File).Count) files, zip sha256 $zipHash"
+
       - name: Verify shader & PSO cache compatibility
         run: |
           $env:VODKA_SHADER_REPLACE_DIR = (Resolve-Path 'dist\vodka-win64\shader-replace').Path
-          # Skip the compiled-shader hash pins: they require upstream's release DXC
-          # (1.8.2502.11), which is not downloadable; public DXC releases emit
-          # different DXIL bytes. Source/pipeline-key invariants still run.
-          cargo test --locked -p larp-gpu --test v072_cache_compat -- --skip shipped_replacements
+          # The official pack now in dist matches upstream's release pins exactly,
+          # so the compiled-shader hash check runs instead of being skipped.
+          cargo test --locked -p larp-gpu --test v072_cache_compat
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
