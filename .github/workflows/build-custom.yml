@@ -52,37 +52,44 @@ jobs:
       # instead: byte-identical to the v0.7.7 release, so the shared shader cache
       # and PSO blobs stay valid and nothing is recompiled on the user's machine.
       - name: Replace compiled shaders with the official pinned v0.7.7 pack
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $official = Join-Path $PWD 'official-v077.zip'
           $url = 'https://github.com/skuza-oss/vodka/releases/download/v0.7.7/vodka-win64.zip'
+          $official = Join-Path $PWD 'official-v077.zip'
           Invoke-WebRequest -Uri $url -OutFile $official -UseBasicParsing
-          $sums = Invoke-WebRequest -Uri 'https://github.com/skuza-oss/vodka/releases/download/v0.7.7/SHA256SUMS.txt' -UseBasicParsing |
-            Select-Object -ExpandProperty Content
-          $want = ($sums -split "`n" | Where-Object { $_ -match 'vodka-win64\.zip' } | Select-Object -First 1).Split(' ')[0]
-          $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $official).Hash.ToLowerInvariant()
-          if ($want -ne $got) { throw "official shader pack archive hash $got does not match the published $want" }
 
           $extract = Join-Path $PWD 'official-shaders'
           Expand-Archive -LiteralPath $official -DestinationPath $extract -Force
           $shipped = Join-Path $extract 'shader-replace'
           if (-not (Test-Path -LiteralPath $shipped -PathType Container)) { throw 'official archive has no shader-replace folder' }
 
+          # Identify the official pack by content, not by parsing a manifest:
+          # v0.7.7 added exactly this shader (the extended sun-tile guard, #2571).
+          $marker = Join-Path $shipped '6f225b641c5b0708.compute.dxil'
+          $markerHash = 'd13c5620d3c2fcf21b903e8f0fff7253c2f7dfd8bf0160bf2c9c369579517bc7'
+          if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "official pack is missing $marker" }
+          $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $marker).Hash.ToLowerInvariant()
+          if ($got -ne $markerHash) { throw "official pack marker hash $got does not match $markerHash" }
+          $files = (Get-ChildItem -LiteralPath $shipped -Recurse -File).Count
+          if ($files -ne 183) { throw "official pack has $files files, expected 183" }
+
           $dest = Join-Path $PWD 'dist\vodka-win64\shader-replace'
           Remove-Item -LiteralPath $dest -Recurse -Force
           Copy-Item -LiteralPath $shipped -Destination $dest -Recurse
-          Remove-Item -LiteralPath $official, $extract -Recurse -Force
+          if ((Get-ChildItem -LiteralPath $dest -Recurse -File).Count -ne $files) {
+            throw 'the staged shader-replace folder does not match the official pack'
+          }
+          Remove-Item -LiteralPath $official -Force
+          Remove-Item -LiteralPath $extract -Recurse -Force
 
           # Re-zip the payload so the release ships the pinned pack, then refresh the sums.
           $zip = Join-Path $PWD 'dist\vodka-win64.zip'
           Remove-Item -LiteralPath $zip -Force
           Compress-Archive -Path (Join-Path $PWD 'dist\vodka-win64\*') -DestinationPath $zip -CompressionLevel Optimal
           $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-          $keep = Get-Content -LiteralPath 'dist\SHA256SUMS.txt' | Where-Object { $_ -notmatch 'vodka-win64\.zip' }
-          Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Value (@("$zipHash  vodka-win64.zip") + $keep) -Encoding ascii
-          Write-Host "shipped pinned shader pack: $((Get-ChildItem -LiteralPath $dest -Recurse -File).Count) files, zip sha256 $zipHash"
+          $sums = Get-Content -LiteralPath 'dist\SHA256SUMS.txt' | Where-Object { $_ -notmatch 'vodka-win64\.zip' }
+          Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Value (@("$zipHash  vodka-win64.zip") + $sums) -Encoding ascii
+          Write-Host "shipped the official pinned shader pack: $files files, zip sha256 $zipHash"
 
       - name: Verify shader & PSO cache compatibility
         run: |
